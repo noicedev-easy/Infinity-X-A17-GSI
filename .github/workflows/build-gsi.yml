@@ -1,0 +1,65 @@
+name: Build Custom Infinity-X A17 GSI
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_gsi_url:
+        description: 'Direct URL to base Infinity-X A17 .img.xz'
+        required: true
+      release_tag:
+        description: 'Release tag (e.g., v4.3-custom-1)'
+        required: true
+        default: 'v4.3-custom-1'
+
+permissions:
+  contents: write
+
+jobs:
+  repack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y xz-utils e2fsprogs
+
+      - name: Download & extract base GSI
+        run: |
+          curl -L "${{ github.event.inputs.base_gsi_url }}" -o base.img.xz
+          xz -d -T0 base.img.xz
+
+      - name: Expand & mount system.img
+        run: |
+          truncate -s +300M base.img
+          e2fsck -f -y base.img || true
+          resize2fs base.img
+          mkdir -p mnt
+          sudo mount -o loop base.img mnt
+
+      - name: Apply Infinity-X A17 mods
+        run: |
+          if [ -f mods/build.prop.add ]; then
+            cat mods/build.prop.add | sudo tee -a mnt/system/build.prop > /dev/null
+          fi
+          if [ -f mods/bootanimation.zip ]; then
+            sudo cp mods/bootanimation.zip mnt/system/media/bootanimation.zip
+          fi
+
+      - name: Unmount, shrink & compress
+        run: |
+          sudo umount mnt
+          e2fsck -f -y base.img || true
+          resize2fs -M base.img
+          mv base.img Infinity-X-A17-custom-arm64-ab.img
+          xz -9 -T0 Infinity-X-A17-custom-arm64-ab.img
+          sha256sum Infinity-X-A17-custom-arm64-ab.img.xz > Infinity-X-A17-custom-arm64-ab.img.xz.sha256
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag }}
+          name: "Project Infinity-X A17 Custom (${{ github.event.inputs.release_tag }})"
+          files: |
+            Infinity-X-A17-custom-arm64-ab.img.xz
+            Infinity-X-A17-custom-arm64-ab.img.xz.sha256
