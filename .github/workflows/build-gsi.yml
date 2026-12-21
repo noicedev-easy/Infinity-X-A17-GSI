@@ -6,8 +6,9 @@ on:
       base_gsi_url:
         description: 'Direct URL to base Infinity-X A17 .img.xz'
         required: true
+        default: 'https://github.com'
       release_tag:
-        description: 'Release tag (e.g., v4.3-custom-1)'
+        description: 'Release tag'
         required: true
         default: 'v4.3-custom-1'
 
@@ -15,47 +16,50 @@ permissions:
   contents: write
 
 jobs:
-  repack:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y xz-utils e2fsprogs
+        run: sudo apt-get update && sudo apt-get install -y xz-utils e2fsprogs erofs-utils file
 
       - name: Download & extract base GSI
         run: |
           curl -L "${{ github.event.inputs.base_gsi_url }}" -o base.img.xz
           xz -d -T0 base.img.xz
+          file base.img
 
-      - name: Expand & mount system.img
+      - name: Inject mods/build.prop.add
         run: |
-          truncate -s +300M base.img
-          e2fsck -y -f -E unshare_blocks base.img || true
-          resize2fs base.img
-          mkdir -p mnt
-          sudo mount -t ext4 -o rw,loop base.img mnt
-
-      - name: Apply Infinity-X A17 mods
-        run: |
-          if [ -f mods/build.prop.add ]; then
-            cat mods/build.prop.add | sudo tee -a mnt/system/build.prop > /dev/null
+          FS_TYPE=$(blkid -o value -s TYPE base.img || file -b base.img)
+          echo "Detected filesystem: $FS_TYPE"
+          if echo "$FS_TYPE" | grep -qi "ext"; then
+            truncate -s +100M base.img
+            e2fsck -y -f -E unshare_blocks base.img || true
+            resize2fs base.img
+            debugfs -R "dump /system/build.prop build.prop.orig" base.img
+            cat build.prop.orig mods/build.prop.add > build.prop.new
+            debugfs -w -R "rm /system/build.prop" base.img
+            debugfs -w -R "write build.prop.new /system/build.prop" base.img
+            e2fsck -y -f base.img || true
+            resize2fs -M base.img
+          else
+            mkdir -p extracted
+            fsck.erofs --extract=extracted base.img
+            cat mods/build.prop.add >> extracted/system/build.prop
+            rm -f base.img
+            mkfs.erofs -zlz4hc,9 base.img extracted
           fi
-          if [ -f mods/bootanimation.zip ]; then
-            sudo cp mods/bootanimation.zip mnt/system/media/bootanimation.zip
-          fi
 
-      - name: Unmount, shrink & compress
+      - name: Compress & checksum
         run: |
-          sudo umount mnt
-          e2fsck -f -y base.img || true
-          resize2fs -M base.img
           mv base.img Infinity-X-A17-custom-arm64-ab.img
-          xz -9 -T0 Infinity-X-A17-custom-arm64-ab.img
+          xz -6 -T0 Infinity-X-A17-custom-arm64-ab.img
           sha256sum Infinity-X-A17-custom-arm64-ab.img.xz > Infinity-X-A17-custom-arm64-ab.img.xz.sha256
 
-      - name: Publish to GitHub Releases
+      - name: Publish to Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.release_tag }}
