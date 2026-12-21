@@ -32,10 +32,10 @@ jobs:
       - name: Expand & mount system.img
         run: |
           truncate -s +300M base.img
-          e2fsck -f -y base.img || true
+          e2fsck -y -f -E unshare_blocks base.img || true
           resize2fs base.img
           mkdir -p mnt
-          sudo mount -o loop base.img mnt
+          sudo mount -t ext4 -o rw,loop base.img mnt
 
       - name: Apply Infinity-X A17 mods
         run: |
